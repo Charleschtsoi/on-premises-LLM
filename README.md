@@ -145,6 +145,66 @@ Deferred until a concrete user, compliance, or hardware trigger justifies the op
 
 ---
 
+## Key Design Concerns & Integration Guide (Before Stage 2)
+
+### 1. Firewall Concerns
+- **Docker bypassing UFW (`iptables` trap):** Publishing a container port as `4000:4000` binds `0.0.0.0` and injects Docker `iptables` rules that run *before* UFW's `INPUT` chain. **Mitigation:** Never publish internal service ports (`ollama`, `vllm`, `litellm`, `postgres`, `open-webui`); publish only `caddy` on `${BIND_IP}:443` and enforce the office LAN allowlist in both UFW and `DOCKER-USER` (see [docs/firewall.md](docs/firewall.md)).
+- **Office Wi-Fi / Guest VLAN separation:** Office Wi-Fi often includes a guest network or IoT VLAN. Allow only the corporate staff VLAN/VPN CIDR to port `443`—never `0.0.0.0/0` or guest Wi-Fi ranges.
+- **Outbound egress vs. updates:** During normal operation, the host needs **zero** outbound internet access (prompts and embeddings stay local). If you enforce strict outbound firewall rules, temporarily open egress only during off-hours maintenance windows to pull Docker images or model weights (or mirror images/weights offline).
+- **Proxy-level brute-force & TLS hygiene:** Internal TLS (`tls internal` or corporate CA) prevents credential and document sniffing on Wi-Fi. Keep `FORWARDED_ALLOW_IPS` restricted to Caddy so clients cannot spoof `X-Forwarded-For` / `X-Forwarded-Proto` headers, and add proxy rate limiting or `fail2ban` if exposing to larger internal networks.
+
+### 2. Database Concerns
+- **SQLite vs. PostgreSQL (Stage 1 vs. Stage 2):**
+  - Open WebUI defaults to SQLite (fine for Stage 1 pilot), but with ~20 users uploading RAG documents and concurrent chats, SQLite write locking becomes a bottleneck.
+  - LiteLLM **requires PostgreSQL** (`DATABASE_URL`) for per-user virtual keys, teams, budgets, and rate limits.
+- **Separation of databases & credentials:** Run **one** internal PostgreSQL container in Stage 2 (never published to the host LAN), but create **separate databases and least-privilege DB users** (`litellm_db` / `litellm_user` and `openwebui_db` / `openwebui_user`) so a misconfiguration in one service cannot read or alter the other's tables.
+- **Data at rest & privacy:** Open WebUI stores chat history as plain JSON in the DB and uploaded files under `/app/backend/data/uploads`. Protect disks with Linux **LUKS full-disk encryption**, keep LiteLLM on `store_prompts_in_spend_logs: false` (metadata-only), and set a spend-log retention window (e.g., `30d`–`90d`).
+- **Connection pooling & backups:** Size Open WebUI's Postgres pool (`DATABASE_POOL_SIZE` + `DATABASE_POOL_MAX_OVERFLOW`) well below PostgreSQL `max_connections` (default `100`). Run nightly off-hours `pg_dump` + Open WebUI volume backups (`scripts/backup.sh` in Stage 2) to separate on-site storage, and test a restore monthly.
+
+### 3. How to Embed Office Documents
+- **Single embedding gateway:** Route **all** embedding calls (Open WebUI, CLI scripts, and internal apps) through LiteLLM's `/v1/embeddings` (`model: local-embed`) so every consumer uses the exact same embedding model and vector dimensions.
+- **Model choice (especially for English + Chinese office docs):**
+  - `nomic-embed-text` (137M) is fast and strong for English office docs.
+  - If your office documents mix **English and Traditional/Simplified Chinese**, use a multilingual embedding model such as **`bge-m3`** (supports 100+ languages and 8k token chunks).
+- **Document parsing & chunking:**
+  - Plain `.md`, `.txt`, `.csv`, and `.docx` parse cleanly; **scanned PDFs and complex multi-column tables** are the #1 cause of poor RAG quality (require OCR or a dedicated local parser like Docling/Tika if your PDFs are scanned).
+  - Use **500–800 character (or ~300–500 token) chunks with 15–20% overlap**, preserving headings/section titles in each chunk so retrieval keeps context.
+  - Track a **SHA-256 hash** per file (as [rag/rag_tool.py](rag/rag_tool.py) does) so re-running ingestion skips unchanged documents and updates only edited ones.
+- **The embedding-model lock-in trap:** Vectors from two different embedding models are **not comparable**. If you ever change `local-embed` (e.g., `nomic-embed-text` → `bge-m3`), you must **re-index all documents** into the vector database.
+
+### 4. How to Integrate with a Vector Database
+- **Right-sizing the vector DB by stage:**
+  - **Stage 1 (Pilot):** Open WebUI uses its built-in ChromaDB for browser RAG, while [rag/rag_tool.py](rag/rag_tool.py) uses a local SQLite vector store (`rag/data/rag_vectors.sqlite3`) for CLI/script testing. *Important caveat:* these are two separate stores—documents uploaded in Open WebUI are not automatically in the SQLite file.
+  - **Stage 2 (Unified Production — Recommended):** Use **PostgreSQL + `pgvector`** inside your single internal Postgres instance. Open WebUI supports `pgvector` natively (including optional `PGVECTOR_PGCRYPTO=true` chunk encryption), and external scripts/apps can query the same vector store—giving you **one** database to secure, monitor, and back up.
+  - **Stage 3 (Dedicated Vector DB — Only if needed):** Add **Qdrant** or **Milvus** only if your corpus grows past ~100k+ chunks, requires sub-50ms hybrid dense+sparse filtering across many apps, or outgrows single-node Postgres.
+- **Critical security concern — Document-level Access Control (ACL):**
+  - Never put HR, Finance, and Engineering documents into one unfiltered vector collection shared by all users—semantic search will leak restricted snippets into unauthorized users' prompts.
+  - Always tag every chunk with `group_id` / `department` / `access_level` metadata and enforce **pre-filtering** (filter by the caller's authorized groups *before* top-k similarity search), or isolate sensitive departments into separate Knowledge Bases / collections.
+
+### 5. How Other Applications Can Use This Service Easily
+- **Zero-custom-code OpenAI API standard:** Every internal app, coding IDE (VS Code / Continue / Cline), automation tool (n8n, Python/Node `openai` SDK, LangChain, LlamaIndex) only needs two settings:
+  - `OPENAI_BASE_URL=https://<PUBLIC_HOST>/v1`
+  - `OPENAI_API_KEY=<per-app-virtual-key>` (in Stage 2)
+- **Stable model aliases:** Always configure apps to call **`local-chat`** and **`local-embed`** (LiteLLM aliases), never raw backend names like `qwen2.5:7b`. When Stage 2 swaps Ollama → vLLM and 7B → 14B/128k, **zero client apps need code or config changes**.
+- **Per-app virtual keys & budgets (Stage 2):** Issue one LiteLLM virtual key per application or user (`rpm_limit`, `tpm_limit`, `max_parallel_requests`, allowed models) so a runaway script cannot starve the 20 browser users, and every request carries an `X-Correlation-ID` for troubleshooting.
+- **Shared RAG API for non-browser apps (optional Stage 2 pattern):** Instead of making every internal app re-implement document parsing, chunking, and vector search, you can expose one thin internal RAG endpoint (e.g., `POST /rag/query` behind Caddy + virtual-key auth) that handles ACL-filtered retrieval against `pgvector` and calls LiteLLM—so internal apps get grounded answers with a single HTTP call.
+- **Easy client onboarding kit:** Publish one internal onboarding note with: (1) Caddy's public `root.crt` (or corporate CA) so `curl`/Python/Node trust HTTPS without `--insecure`, (2) the `https://<PUBLIC_HOST>/v1` URL, (3) model aliases (`local-chat`, `local-embed`), and (4) a 5-line copy-paste Python/Node snippet.
+
+### 6. Open-Source Tools Landscape (Recommended vs. Alternatives)
+
+| Use Case | Recommended for Our Stack | Open-Source Alternatives | When to Switch / Add |
+| --- | --- | --- | --- |
+| **Firewall & Network Edge** | **UFW** + **Caddy** (`tls internal`) | **nftables**, **Nginx**, **HAProxy**, **Fail2ban**, **WireGuard**, **Headscale** | Add **Fail2ban** for brute-force blocking; **WireGuard/Headscale** if remote off-office VPN access is needed. |
+| **Relational DB & Backups** | **PostgreSQL** (Stage 2) + **`pg_dump`** | **SQLite** (Stage 1 pilot), **Restic** / **BorgBackup** (encrypted deduplicated backups) | Use **Restic/BorgBackup** for encrypted off-host/NAS backup retention. |
+| **Document Parsing & OCR** | Built-in Open WebUI parser + stdlib `.docx`/`.md`/`.txt` | **Docling**, **Apache Tika**, **Marker**, **Unstructured**, **PaddleOCR** / **Tesseract** | Add **Docling** or **Apache Tika** (+ OCR) if your office relies heavily on scanned PDFs or complex tables. |
+| **Embedding Models & Serving** | **Ollama** (Stage 1) → **vLLM** `/v1/embeddings` (Stage 2); `nomic-embed-text` or **`bge-m3`** | **Hugging Face TEI** (Text Embeddings Inference), `multilingual-e5-large`, `Qwen3-Embedding` | Pick **`bge-m3`** for mixed English/Chinese docs; add **TEI** only if embedding volume saturates your chat GPU. |
+| **Vector Database** | **Chroma** (Open WebUI Stage 1) → **PostgreSQL + `pgvector`** (Stage 2 unified) | **Qdrant**, **Weaviate**, **Milvus**, **SeaweedFS S3 Vectors** | Move to **Qdrant** or **Weaviate** only past ~100k+ chunks or if you need dedicated hybrid BM25+vector search across many apps. |
+| **Gateway & AI Governance** | **LiteLLM** + **Open WebUI RBAC** + **Microsoft Presidio** (Stage 2 PII) | **NVIDIA NeMo Guardrails**, **Llama Guard 4**, **One API / New API**, **Keycloak** (SSO) | Add **NeMo Guardrails / Llama Guard 4** only for untrusted users or agent tool calls; **Keycloak** only if no IdP exists and user count outgrows local approval. |
+| **App Integration & Workflows** | **OpenAI-compatible `/v1` API** (`local-chat`, `local-embed`) | **Dify** (visual RAG + REST API builder), **n8n** (workflow automation), **Continue / Cline** (VS Code), **LangChain / LlamaIndex**, **LibreChat / AnythingLLM** | Add **n8n** or **Dify** if non-developers need visual workflows or a ready-made RAG API for internal tools. |
+| **Local Evaluation** | [eval/run_eval.py](eval/run_eval.py) (zero-dependency, offline) | **Promptfoo** (self-hosted), **RAGAS** (offline RAG eval), **lm-evaluation-harness** | Graduate to self-hosted **Promptfoo** or offline **RAGAS** once you maintain 100+ domain RAG test cases. |
+
+---
+
 ## Verified Documentation References
 
 - [Online Serving — vLLM](https://docs.vllm.ai/en/latest/serving/online_serving/)
