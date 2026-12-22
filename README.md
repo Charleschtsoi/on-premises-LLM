@@ -4,7 +4,15 @@ A self-hosted, on-premises LLM platform for a small team (~20 users, ~5 concurre
 
 > **Privacy rule:** Prompts, uploaded documents, embeddings, chat history, and logs stay strictly on our own machine. Zero prompts, files, or telemetry are sent to external cloud APIs, and logs store operational metadata only (never prompt/response text).
 
-**Contents:** [Why This Stack?](#why-this-stack) · [Architecture & Repo Map](#architecture--repository-layout) · [Quickstart](#quickstart-run-in-3-minutes) · [Integrate Your App](#integrate-your-app) · [Eval & Local RAG Tools](#test--verify-eval--sample-office-rag) · [Roadmap & Deep-Dive Docs](#roadmap--deep-dive-docs)
+**Contents:** [Web UI Preview](#what-your-team-sees) · [Why This Stack?](#why-this-stack) · [Architecture & Repo Map](#architecture--repository-layout) · [Quickstart](#quickstart-run-in-3-minutes) · [Integrate Your App](#integrate-your-app) · [Eval & Local RAG Tools](#test--verify-eval--sample-office-rag) · [Roadmap & Deep-Dive Docs](#roadmap--deep-dive-docs)
+
+---
+
+## What Your Team Sees
+
+Employees access the internal LLM directly in their browser—no installs, terminals, or API keys required:
+
+![Open WebUI internal chat and office document RAG preview](docs/images/web-ui-preview.jpg)
 
 ---
 
@@ -24,31 +32,7 @@ Every component was chosen to keep operations simple on **one Linux host** while
 
 ## Architecture & Repository Layout
 
-```text
-Office LAN / Wi-Fi Clients
-  ├─ Browser users ────────────────┐
-  └─ OpenAI-compatible API apps ───┤
-                                   ▼
-                     Host Firewall (Linux UFW)
-                     (allow office LAN → :443 only)
-                                   │
-                                   ▼
-                   Caddy Reverse Proxy (HTTPS/TLS)
-                   [only LAN-exposed container port]
-                      │                        │
-                      ▼                        ▼
-          Open WebUI (Chat + RAG)        LiteLLM Gateway (/v1/*)
-          - Login + Pending queue        - Stable aliases: local-chat, local-embed
-          - RBAC / Groups / KB ACLs      - Virtual keys & quotas (Stage 2)
-          - Metadata-only audit log      - Presidio PII guardrail (Stage 2)
-                      │                        │
-                      └───────────►────────────┘
-                                   │
-                                   ▼
-                 Local Inference & Embeddings (internal only)
-                 - Stage 1: Ollama (CPU pilot, OLLAMA_NO_CLOUD=1)
-                 - Stage 2: vLLM (GPU, 14B, 128k, FP8 KV cache, APC)
-```
+![On-Premises Company LLM Service Architecture](docs/images/architecture-overview.jpg)
 
 ```text
 .
@@ -64,6 +48,7 @@ Office LAN / Wi-Fi Clients
 │   ├── rag_tool.py           # Zero-dependency CLI embedder + local SQLite vector store
 │   └── sample_docs/          # Sample office policies for RAG testing
 └── docs/
+    ├── images/               # README architecture, UI preview, and onboarding visuals
     ├── architecture.md       # Full 3-stage plan, design concerns, tools landscape, references
     ├── firewall.md           # Linux UFW + DOCKER-USER allowlist & Caddy CA trust guide
     └── hardware-stage2.md    # Stage 2 GPU/VRAM/CPU/RAM/storage sizing for 14B @ 128k
@@ -97,6 +82,9 @@ docker compose ps   # wait until ollama, litellm, and open-webui show (healthy)
 ```
 
 ### 3. First login & team onboarding (Open WebUI)
+
+![How Your Team Uses the Internal LLM — 4 Simple Steps](docs/images/user-onboarding-guide.jpg)
+
 1. Visit `https://<PUBLIC_HOST>` (accept Caddy's local cert, or trust `root.crt` per [docs/firewall.md](docs/firewall.md)).
 2. Register the **first user**—it becomes **Admin** and locks open registration (`DEFAULT_USER_ROLE=pending`).
 3. Create **Groups** in **Admin Panel → Users → Groups** to isolate department RAG Knowledge Bases.
