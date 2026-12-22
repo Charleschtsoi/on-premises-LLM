@@ -1,0 +1,21 @@
+model_list:
+  - model_name: local-chat
+    litellm_params:
+      model: os.environ/LITELLM_CHAT_MODEL
+      api_base: http://ollama:11434
+
+  - model_name: local-embed
+    litellm_params:
+      model: os.environ/LITELLM_EMBED_MODEL
+      api_base: http://ollama:11434
+
+litellm_settings:
+  # Never log prompt or response message bodies
+  turn_off_message_logging: true
+  drop_params: true
+  request_timeout: 300
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # Metadata-only accounting; never store prompt/response text
+  store_prompts_in_spend_logs: false

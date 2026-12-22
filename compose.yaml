@@ -1,0 +1,154 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: llm-ollama
+    restart: unless-stopped
+    environment:
+      # Keep inference strictly on-premises (disable Ollama cloud features)
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: "${OLLAMA_KV_CACHE_TYPE:-q8_0}"
+      OLLAMA_NUM_PARALLEL: "${OLLAMA_NUM_PARALLEL:-2}"
+      OLLAMA_CONTEXT_LENGTH: "${OLLAMA_CONTEXT_LENGTH:-8192}"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - llm_internal
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    container_name: llm-litellm
+    restart: unless-stopped
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    environment:
+      LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY must be set in .env}"
+      LITELLM_CHAT_MODEL: "ollama_chat/${OLLAMA_CHAT_MODEL:-qwen2.5:7b}"
+      LITELLM_EMBED_MODEL: "ollama/${OLLAMA_EMBED_MODEL:-nomic-embed-text}"
+      LITELLM_LOG: "INFO"
+      NO_DOCS: "true"
+      NO_REDOC: "true"
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    networks:
+      - llm_internal
+    depends_on:
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: llm-open-webui
+    restart: unless-stopped
+    environment:
+      # Core auth & URL
+      WEBUI_SECRET_KEY: "${WEBUI_SECRET_KEY:?WEBUI_SECRET_KEY must be set in .env}"
+      WEBUI_URL: "https://${PUBLIC_HOST:-localhost}"
+      CORS_ALLOW_ORIGIN: "https://${PUBLIC_HOST:-localhost};https://${PUBLIC_HOST:-localhost}:${HTTPS_PORT:-443};https://127.0.0.1;https://127.0.0.1:${HTTPS_PORT:-443}"
+      DEFAULT_USER_ROLE: "pending"
+
+      # Route all chat + RAG embeddings through LiteLLM gateway (Stage 2 replaces master key with scoped virtual key)
+      ENABLE_OLLAMA_API: "false"
+      OPENAI_API_BASE_URL: "http://litellm:4000/v1"
+      OPENAI_API_KEY: "${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY must be set in .env}"
+      RAG_EMBEDDING_ENGINE: "openai"
+      RAG_EMBEDDING_MODEL: "local-embed"
+      RAG_OPENAI_API_BASE_URL: "http://litellm:4000/v1"
+      RAG_OPENAI_API_KEY: "${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY must be set in .env}"
+
+      # Metadata-only audit logging (no prompt/response bodies)
+      AUDIT_LOG_LEVEL: "METADATA"
+      ENABLE_AUDIT_STDOUT: "true"
+      AUDIT_EXCLUDED_PATHS: "/chats,/folders"
+      LOG_FORMAT: "json"
+
+      # Privacy & attack-surface hardening
+      ENABLE_COMMUNITY_SHARING: "false"
+      ENABLE_PROFILE_IMAGE_URL_FORWARDING: "false"
+      ENABLE_ADMIN_EXPORT: "false"
+      ENABLE_PLUGINS: "false"
+      ENABLE_CODE_EXECUTION: "false"
+      ENABLE_CODE_INTERPRETER: "false"
+      ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS: "false"
+      ENABLE_OPENAI_API_PASSTHROUGH: "false"
+      ENABLE_LOCAL_WEB_FETCH: "false"
+      ENABLE_AUTOMATION_WEBHOOKS: "false"
+      WEBUI_SESSION_COOKIE_SECURE: "true"
+      WEBUI_SESSION_COOKIE_SAME_SITE: "strict"
+
+      # RAG upload guardrails
+      FILE_MAX_SIZE: "${FILE_MAX_SIZE:-25}"
+      FILE_MAX_COUNT: "${FILE_MAX_COUNT:-10}"
+      ALLOWED_FILE_EXTENSIONS: "${ALLOWED_FILE_EXTENSIONS:-pdf,txt,md,docx,csv}"
+
+      # Disable telemetry
+      DO_NOT_TRACK: "true"
+      SCARF_NO_ANALYTICS: "true"
+      ANONYMIZED_TELEMETRY: "false"
+    volumes:
+      - open_webui_data:/app/backend/data
+    networks:
+      - llm_internal
+    depends_on:
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "-fsS",
+          "http://127.0.0.1:8080/health"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 45s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: llm-caddy
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: "${PUBLIC_HOST:-localhost}"
+    ports:
+      # Single controlled ingress point; internal services publish no host ports
+      - "${BIND_IP:-127.0.0.1}:${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - llm_internal
+    depends_on:
+      open-webui:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+
+networks:
+  llm_internal:
+    driver: bridge
+
+volumes:
+  ollama_data:
+  open_webui_data:
+  caddy_data:
+  caddy_config:

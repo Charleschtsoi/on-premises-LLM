@@ -1,0 +1,48 @@
+{
+	# Keep admin API strictly on loopback inside the container
+	admin off
+	auto_https disable_redirects
+	default_sni {$PUBLIC_HOST:localhost}
+}
+
+https://{$PUBLIC_HOST:localhost}, https://127.0.0.1 {
+	# Local internal CA certificate for office LAN / localhost HTTPS.
+	# For an enterprise internal CA, replace `tls internal` with:
+	#   tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+	tls internal
+
+	# Structured metadata-only access logs (no request/response bodies)
+	log {
+		output stdout
+		format json
+	}
+
+	# Baseline HTTP security headers
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Correlation-ID {http.request.uuid}
+		-Server
+	}
+
+	# OpenAI-compatible API tools -> LiteLLM Gateway
+	handle /v1/* {
+		reverse_proxy litellm:4000 {
+			header_up X-Correlation-ID {http.request.uuid}
+		}
+	}
+
+	# Gateway liveness check -> LiteLLM
+	handle /gateway/health {
+		rewrite * /health/liveliness
+		reverse_proxy litellm:4000
+	}
+
+	# Browser UI + RAG -> Open WebUI
+	handle {
+		reverse_proxy open-webui:8080 {
+			header_up X-Correlation-ID {http.request.uuid}
+		}
+	}
+}

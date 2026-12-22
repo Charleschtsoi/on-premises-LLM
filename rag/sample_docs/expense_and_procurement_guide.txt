@@ -1,0 +1,11 @@
+EXPENSE AND PROCUREMENT GUIDE (SAMPLE)
+Document ID: FIN-PR-03
+
+1. Software & Hardware Purchases
+- Purchases under HKD 5,000 can be approved by a Team Lead.
+- Purchases between HKD 5,000 and HKD 50,000 require Department Head approval.
+- Hardware purchases over HKD 50,000 (such as dedicated GPU servers) require Finance Director sign-off and at least two vendor quotes.
+
+2. Expense Reimbursements
+- Submit receipts within 14 calendar days of the expense date.
+- Approved claims are paid on the last business day of each month.

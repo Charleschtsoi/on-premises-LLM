@@ -1,0 +1,15 @@
+# Secrets (never commit)
+.env
+*.pem
+*.key
+
+# Local runtime data & backups
+data/
+backups/
+eval/reports/
+rag/data/
+*.log
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
