@@ -32,6 +32,7 @@ Running a **14B model at 128k context with 5 concurrent requests** on CPU-only L
   - **KV cache (typical 14B GQA):** ~192 KB/token in FP16, or **~96 KB/token in FP8** (`--kv-cache-dtype fp8`). One full 128k request uses ~12 GB (FP8) / ~24 GB (FP16).
   - **Recommended GPU floor:** **1× 48 GB GPU** (e.g., L40S, RTX 6000 Ada, RTX A6000) running 14B in FP8 or INT4/AWQ with `--kv-cache-dtype fp8` and Automatic Prefix Caching—supports 128k max context when average concurrent RAG prompts are ~16k–32k.
   - **Heavy 128k concurrency:** If all 5 users routinely push near 128k simultaneously, target **1× 80 GB (A100/H100)** or **2× 48 GB** (`--tensor-parallel-size 2`; avoid tensor parallelism across non-NVLink PCIe GPUs if a single GPU fits the workload).
+- **Full Stage 2 server specification** (GPU tiers, CPU/RAM for Presidio + Postgres, NVMe RAID, cooling/form factor, UPS, and pre-rollout checks): see [docs/hardware-stage2.md](docs/hardware-stage2.md).
 
 ---
 
